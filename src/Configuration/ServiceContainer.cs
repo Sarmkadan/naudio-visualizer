@@ -142,6 +142,9 @@ public class ApplicationConfiguration
         var logger = new Logger();
         container.Register<NAudioVisualizer.Infrastructure.ILogger>(logger);
 
+        // Register Microsoft.Extensions.Logging.ILogger<T> for SpectrumAnalyzer
+        container.Register<Microsoft.Extensions.Logging.ILogger<SpectrumAnalyzer>>(Microsoft.Extensions.Logging.Abstractions.NullLogger<SpectrumAnalyzer>.Instance);
+
         // Register repositories
         container.Register(new AudioSessionRepository());
         container.Register(new VisualizationDataRepository());
@@ -151,7 +154,7 @@ public class ApplicationConfiguration
         container.RegisterFactory<WaveformService>(c => new WaveformService());
         container.RegisterFactory<MidiInputService>(c => new MidiInputService());
         container.RegisterFactory<AsciiSpectrumRenderer>(c => new AsciiSpectrumRenderer());
-        container.RegisterFactory<SpectrumAnalyzer>(c => new SpectrumAnalyzer());
+        container.RegisterFactory<SpectrumAnalyzer>(c => new SpectrumAnalyzer(new AnalyzerCaptureOptions(), c.Resolve<Microsoft.Extensions.Logging.ILogger<SpectrumAnalyzer>>()));
         container.RegisterFactory<SpectrogramAnalyzer>(c => new SpectrogramAnalyzer(c.Resolve<SpectrumAnalyzer>()));
 
         return container;

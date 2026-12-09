@@ -6,6 +6,8 @@
 
 
 using System;
+using System.Diagnostics;
+using Microsoft.Extensions.Logging;
 using NAudio.Dsp;
 using NAudioVisualizer.Configuration;
 using NAudioVisualizer.Constants;
@@ -69,6 +71,8 @@ public sealed class SpectrumAnalyzer
     /// </summary>
     private float[]? _peakHolds;
 
+    private readonly ILogger<SpectrumAnalyzer> _logger;
+
     /// <summary>
     /// Rate at which peak-hold bars decay, expressed in dB per second.
     /// Defaults to <see cref="DefaultPeakHoldDecayDbPerSecond"/> dB/s, which is suitable for general music monitoring.
@@ -85,20 +89,28 @@ public sealed class SpectrumAnalyzer
     /// <summary>
     /// Initializes a new analyzer with default <see cref="AnalyzerCaptureOptions"/>.
     /// </summary>
-    public SpectrumAnalyzer() : this(new AnalyzerCaptureOptions())
+    public SpectrumAnalyzer() : this(new AnalyzerCaptureOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<SpectrumAnalyzer>.Instance)
     {
     }
 
     /// <summary>
-    /// Initializes a new analyzer with the specified options.
+    /// Initializes a new analyzer with the specified options and logger.
     /// </summary>
     /// <param name="options">The analyzer options. Validated immediately.</param>
+    /// <param name="logger">The logger instance. Defaults to <see cref="Microsoft.Extensions.Logging.Abstractions.NullLogger{T}"/> if not provided.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is null.</exception>
     /// <exception cref="ArgumentException">Thrown when one or more option values are invalid. The message lists every problem.</exception>
-    public SpectrumAnalyzer(AnalyzerCaptureOptions options)
+    public SpectrumAnalyzer(AnalyzerCaptureOptions options, ILogger<SpectrumAnalyzer>? logger = null)
     {
         options.EnsureValid();
         Options = options;
+        _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<SpectrumAnalyzer>.Instance;
+
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            _logger.LogInformation("SpectrumAnalyzer initialized: FFT size={FftSize}, Window={WindowType}, SampleRate={SampleRate}",
+                Options.FftSize, WindowType.Hann, Options.SampleRate);
+        }
     }
 
     /// <summary>
@@ -134,6 +146,8 @@ public sealed class SpectrumAnalyzer
         if (!frame.IsValid())
             throw new VisualizationException("Audio frame is invalid", "Spectrum");
 
+        var stopwatch = _logger.IsEnabled(LogLevel.Trace) ? Stopwatch.StartNew() : null;
+
         try
         {
             fftSize = ValidateFftSize(fftSize);
@@ -142,14 +156,30 @@ public sealed class SpectrumAnalyzer
             var magnitudes = ComputeMagnitudeSpectrum(windowedAndPadded);
             var frequencies = GenerateFrequencyBins(frame.SampleRate, fftSize);
 
-            return new SpectrumData(magnitudes, frequencies, frame.SampleRate, fftSize)
+            var spectrum = new SpectrumData(magnitudes, frequencies, frame.SampleRate, fftSize)
             {
                 SourceFrame = frame,
                 WindowType = WindowType.Hann
             };
+
+            if (stopwatch is not null)
+            {
+                stopwatch.Stop();
+                if (_logger.IsEnabled(LogLevel.Trace))
+                {
+                    _logger.LogTrace("AnalyzeSpectrum completed in {ElapsedMs}ms: FFT size={FftSize}, SampleRate={SampleRate}, Bins={BinCount}",
+                        stopwatch.Elapsed.TotalMilliseconds, fftSize, frame.SampleRate, magnitudes.Length);
+                }
+            }
+
+            return spectrum;
         }
         catch (InvalidOperationException ex)
         {
+            if (_logger.IsEnabled(LogLevel.Error))
+            {
+                _logger.LogError(ex, "Failed to analyze spectrum: FFT size={FftSize}, SampleRate={SampleRate}", fftSize, frame.SampleRate);
+            }
             throw new VisualizationException(
                 $"Failed to analyze spectrum: {ex.Message}",
                 "Spectrum",
