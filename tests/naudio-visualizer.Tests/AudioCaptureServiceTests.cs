@@ -6,12 +6,12 @@
 // =============================================================================
 
 using System;
+using FluentAssertions;
 using NAudio.Wave;
 using NAudioVisualizer.Configuration;
 using NAudioVisualizer.Domain.Models;
 using NAudioVisualizer.Exceptions;
 using NAudioVisualizer.Services;
-using FluentAssertions;
 using Xunit;
 
 namespace NAudioVisualizer.Tests;

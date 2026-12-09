@@ -3,10 +3,10 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System;
 using FluentAssertions;
 using NAudioVisualizer.Services;
 using Xunit;
-using System;
 
 namespace NAudioVisualizer.Tests;
 

@@ -1,6 +1,6 @@
-using Xunit;
-using NAudioVisualizer.Themes;
 using NAudioVisualizer.Domain.Models;
+using NAudioVisualizer.Themes;
+using Xunit;
 
 namespace NAudioVisualizer.Tests;
 
@@ -13,17 +13,17 @@ public class ColorSchemeExtensionsTests
         var reversed = scheme.Reversed();
 
         Assert.Equal(scheme.Theme.WaveformGradient.Count, reversed.Theme.WaveformGradient.Count);
-        
+
         // Check first stop is now at 1.0 (approximately)
         // Original dark: [0.00, 0xFF00004D], [0.50, 0xFF0080FF], [1.00, 0xFFFFFFFF]
         // Reversed: [0.00, 0xFFFFFFFF], [0.50, 0xFF0080FF], [1.00, 0xFF00004D]
-        
+
         Assert.Equal(0.0f, reversed.Theme.WaveformGradient[0].Position, 2);
         Assert.Equal(0xFFFFFFFF, reversed.Theme.WaveformGradient[0].Color);
-        
+
         Assert.Equal(0.5f, reversed.Theme.WaveformGradient[1].Position, 2);
         Assert.Equal(0xFF0080FF, reversed.Theme.WaveformGradient[1].Color);
-        
+
         Assert.Equal(1.0f, reversed.Theme.WaveformGradient[2].Position, 2);
         Assert.Equal(0xFF00004D, reversed.Theme.WaveformGradient[2].Color);
     }

@@ -6,9 +6,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using NAudio.Wave;
 using NAudioVisualizer.Configuration;
 using NAudioVisualizer.Constants;
@@ -40,6 +42,8 @@ public sealed class AudioCaptureService : IDisposable
     private bool _isDisposed;
     private bool _isRecording;
 
+    private readonly ILogger<AudioCaptureService> _logger;
+
     /// <summary>Raised for every frame of audio captured from the device.</summary>
     public event EventHandler<AudioFrameEventArgs>? FrameCaptured;
     /// <summary>Raised when the status of the capture device changes.</summary>
@@ -48,26 +52,83 @@ public sealed class AudioCaptureService : IDisposable
     /// <summary>
     /// Initializes a new capture service with default <see cref="AnalyzerCaptureOptions"/>.
     /// </summary>
-    public AudioCaptureService() : this(new AnalyzerCaptureOptions())
+    public AudioCaptureService() : this(new AnalyzerCaptureOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<AudioCaptureService>.Instance)
     {
     }
 
     /// <summary>
-    /// Initializes a new capture service with the specified options.
+    /// Initializes a new capture service with the specified options and logger.
     /// </summary>
     /// <param name="options">The capture options. Validated immediately.</param>
+    /// <param name="logger">The logger instance. Defaults to <see cref="Microsoft.Extensions.Logging.Abstractions.NullLogger{T}"/> if not provided.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is null.</exception>
     /// <exception cref="ArgumentException">Thrown when one or more option values are invalid. The message lists every problem.</exception>
-    public AudioCaptureService(AnalyzerCaptureOptions options)
+    public AudioCaptureService(AnalyzerCaptureOptions options, ILogger<AudioCaptureService>? logger = null)
     {
         options.EnsureValid();
         Options = options;
+        _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<AudioCaptureService>.Instance;
     }
 
     /// <summary>
     /// Gets the validated options this service was constructed with.
     /// </summary>
     public AnalyzerCaptureOptions Options { get; }
+
+    // LoggerMessage delegates for hot paths (structured logging without allocation)
+    private static readonly Action<ILogger, int, int, int, Exception?> _logDeviceInitialized =
+        LoggerMessage.Define<int, int, int>(
+            LogLevel.Information,
+            new EventId(1, nameof(Initialize)),
+            "Audio device initialized: deviceIndex={DeviceIndex}, sampleRate={SampleRate}, channelCount={ChannelCount}");
+
+    private static readonly Action<ILogger, int, Exception?> _logDeviceSelected =
+        LoggerMessage.Define<int>(
+            LogLevel.Information,
+            new EventId(2, nameof(GetAvailableDevices)),
+            "Audio device selected: deviceIndex={DeviceIndex}");
+
+    private static readonly Action<ILogger, Exception?> _logRecordingStarted =
+        LoggerMessage.Define(
+            LogLevel.Information,
+            new EventId(3, nameof(StartRecordingAsync)),
+            "Audio recording started");
+
+    private static readonly Action<ILogger, Exception?> _logRecordingStopped =
+        LoggerMessage.Define(
+            LogLevel.Information,
+            new EventId(4, nameof(StopRecordingAsync)),
+            "Audio recording stopped");
+
+    private static readonly Action<ILogger, int, Exception?> _logBufferOverrun =
+        LoggerMessage.Define<int>(
+            LogLevel.Warning,
+            new EventId(5, "BufferOverrun"),
+            "Audio buffer overrun detected: samplesDropped={SamplesDropped}");
+
+    private static readonly Action<ILogger, Exception, Exception?> _logCaptureError =
+        LoggerMessage.Define<Exception>(
+            LogLevel.Error,
+            new EventId(6, "CaptureError"),
+            "Audio capture error: {Exception}");
+
+    private static readonly Action<ILogger, Exception, Exception?> _logInitializationError =
+        LoggerMessage.Define<Exception>(
+            LogLevel.Error,
+            new EventId(7, "InitializationError"),
+            "Failed to initialize audio device: {Exception}");
+
+    private static readonly Action<ILogger, Exception, Exception?> _logStartRecordingError =
+        LoggerMessage.Define<Exception>(
+            LogLevel.Error,
+            new EventId(8, "StartRecordingError"),
+            "Failed to start recording: {Exception}");
+
+    private static readonly Action<ILogger, Exception, Exception?> _logStopRecordingError =
+        LoggerMessage.Define<Exception>(
+            LogLevel.Error,
+            new EventId(9, "StopRecordingError"),
+            "Failed to stop recording: {Exception}");
 
     /// <summary>
     /// Gets all available audio input devices.
@@ -76,6 +137,10 @@ public sealed class AudioCaptureService : IDisposable
     public IReadOnlyList<AudioDevice> GetAvailableDevices()
     {
         UpdateDeviceList();
+        if (_availableDevices.Count > 0)
+        {
+            _logDeviceSelected(_logger, 0, null); // Log default device selection
+        }
         return _availableDevices.AsReadOnly();
     }
 
@@ -103,9 +168,12 @@ public sealed class AudioCaptureService : IDisposable
             InitializeWaveInput(deviceIndex, sampleRate, channelCount);
             InitializeAudioBuffer(sampleRate, channelCount);
             InitializeMetadata(sampleRate, channelCount);
+
+            _logDeviceInitialized(_logger, deviceIndex, sampleRate, channelCount, null);
         }
         catch (InvalidOperationException ex)
         {
+            _logInitializationError(_logger, ex, null);
             Cleanup();
             throw new AudioDeviceException(
                 $"Failed to initialize audio device {deviceIndex}: {ex.Message}",
@@ -189,10 +257,13 @@ public sealed class AudioCaptureService : IDisposable
                 _currentMetadata.IsCapturing = true;
             }
 
+            _logRecordingStarted(_logger, null);
+
             await Task.CompletedTask;
         }
         catch (InvalidOperationException ex)
         {
+            _logStartRecordingError(_logger, ex, null);
             // Ensure resources are cleaned up and event handlers are detached on failure
             Cleanup();
             throw new AudioStreamException(
@@ -229,11 +300,14 @@ public sealed class AudioCaptureService : IDisposable
                 _currentMetadata.IsCapturing = false;
             }
 
+            _logRecordingStopped(_logger, null);
+
             // Clean up resources and detach event handlers after stopping
             Cleanup();
         }
         catch (InvalidOperationException ex)
         {
+            _logStopRecordingError(_logger, ex, null);
             throw new AudioStreamException(
                 $"Failed to stop recording: {ex.Message}",
                 AudioStreamErrorCode.Unknown,
@@ -316,6 +390,7 @@ public sealed class AudioCaptureService : IDisposable
         }
         catch (InvalidOperationException ex)
         {
+            _logCaptureError(_logger, ex, null);
             OnRecordingError(ex);
         }
     }
@@ -329,7 +404,12 @@ public sealed class AudioCaptureService : IDisposable
             return;
 
         var samples = ConvertBytesToFloatSamples(buffer, bytesRecorded);
-        audioBuffer.Write(samples);
+        int samplesDropped = audioBuffer.Write(samples);
+
+        if (samplesDropped > 0)
+        {
+            _logBufferOverrun(_logger, samplesDropped, null);
+        }
 
         UpdateAudioMetadata(metadata, samples.Length);
 

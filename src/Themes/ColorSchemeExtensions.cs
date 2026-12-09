@@ -114,7 +114,7 @@ public static class ColorSchemeExtensions
     {
         ArgumentNullException.ThrowIfNull(scheme);
         ArgumentNullException.ThrowIfNull(other);
-        
+
         var theme1 = scheme.Theme;
         var theme2 = other.Theme;
 

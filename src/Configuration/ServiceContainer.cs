@@ -6,10 +6,13 @@
 
 using System;
 using System.Collections.Generic;
+using Microsoft.Extensions.Logging;
 using NAudioVisualizer.Constants;
 using NAudioVisualizer.Data.Repositories;
 using NAudioVisualizer.Infrastructure;
 using NAudioVisualizer.Services;
+
+using MSExtLogging = Microsoft.Extensions.Logging;
 
 namespace NAudioVisualizer.Configuration;
 
@@ -136,14 +139,15 @@ public class ApplicationConfiguration
         var container = new ServiceContainer();
 
         // Register logger abstraction
-        container.Register<ILogger>(new Logger());
+        var logger = new Logger();
+        container.Register<NAudioVisualizer.Infrastructure.ILogger>(logger);
 
         // Register repositories
         container.Register(new AudioSessionRepository());
         container.Register(new VisualizationDataRepository());
 
         // Register services with factory pattern (lazy initialization)
-        container.RegisterFactory<AudioCaptureService>(c => new AudioCaptureService());
+        container.RegisterFactory<AudioCaptureService>(c => new AudioCaptureService(new AnalyzerCaptureOptions(), MSExtLogging.Abstractions.NullLogger<AudioCaptureService>.Instance));
         container.RegisterFactory<WaveformService>(c => new WaveformService());
         container.RegisterFactory<MidiInputService>(c => new MidiInputService());
         container.RegisterFactory<AsciiSpectrumRenderer>(c => new AsciiSpectrumRenderer());

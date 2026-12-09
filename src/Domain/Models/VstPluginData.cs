@@ -361,10 +361,10 @@ public sealed class VstParameterAutomationLane
 
         return p0.Interpolation switch
         {
-            VstAutomationInterpolation.Step       => p0.Value,
-            VstAutomationInterpolation.Cosine     => InterpolateCosine(p0.Value, p1.Value, t),
+            VstAutomationInterpolation.Step => p0.Value,
+            VstAutomationInterpolation.Cosine => InterpolateCosine(p0.Value, p1.Value, t),
             VstAutomationInterpolation.CubicSpline => InterpolateCubic(snapshot, lo, t),
-            _                                     => p0.Value + (float)t * (p1.Value - p0.Value)
+            _ => p0.Value + (float)t * (p1.Value - p0.Value)
         };
     }
 
@@ -389,19 +389,19 @@ public sealed class VstParameterAutomationLane
         IReadOnlyList<VstParameterAutomationPoint> pts, int i, double t)
     {
         // Catmull-Rom: use neighbouring points for tangent estimation
-        float p0 = i > 0              ? pts[i - 1].Value        : pts[i].Value;
+        float p0 = i > 0 ? pts[i - 1].Value : pts[i].Value;
         float p1 = pts[i].Value;
         float p2 = pts[i + 1].Value;
-        float p3 = i + 2 < pts.Count ? pts[i + 2].Value        : pts[i + 1].Value;
+        float p3 = i + 2 < pts.Count ? pts[i + 2].Value : pts[i + 1].Value;
 
         float ft = (float)t;
         float ft2 = ft * ft;
         float ft3 = ft2 * ft;
 
         return 0.5f * ((2f * p1)
-            + (-p0 + p2)                            * ft
-            + (2f * p0 - 5f * p1 + 4f * p2 - p3)   * ft2
-            + (-p0 + 3f * p1 - 3f * p2 + p3)        * ft3);
+            + (-p0 + p2) * ft
+            + (2f * p0 - 5f * p1 + 4f * p2 - p3) * ft2
+            + (-p0 + 3f * p1 - 3f * p2 + p3) * ft3);
     }
 }
 

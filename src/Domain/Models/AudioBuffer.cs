@@ -81,10 +81,13 @@ public sealed class AudioBuffer
     /// <summary>
     /// Writes audio samples to the buffer.
     /// </summary>
-    public void Write(float[] samples)
+    /// <returns>The number of samples that were dropped due to buffer overrun (0 if no overrun).</returns>
+    public int Write(float[] samples)
     {
         if (samples is null)
             throw new ArgumentNullException(nameof(samples));
+
+        int samplesDropped = 0;
 
         lock (_lock)
         {
@@ -100,11 +103,14 @@ public sealed class AudioBuffer
                 else
                 {
                     _readPos = (_readPos + 1) % Capacity;
+                    samplesDropped++;
                 }
 
                 _totalSamplesWritten++;
             }
         }
+
+        return samplesDropped;
     }
 
     /// <summary>
@@ -160,7 +166,7 @@ public sealed class AudioBuffer
 
             // If an underrun occurred (actualSamplesRead < sampleCount),
             // the remaining part of 'result' is already initialized to zeros (default for float[]).
-            
+
             return result;
         }
     }

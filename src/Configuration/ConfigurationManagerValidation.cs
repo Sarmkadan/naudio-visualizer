@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Linq;
 
 namespace NAudioVisualizer.Configuration;
+
 using NAudioVisualizer.Constants;
 
 /// <summary>
