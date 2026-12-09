@@ -187,6 +187,11 @@ benchmark:
 	@echo "$(BLUE)Running performance benchmarks...$(NC)"
 	@$(DOTNET) run -c $(BUILD_CONFIG) --project examples/05-PerformanceProfiling.cs
 
+## benchmarks-fft: Run FFT benchmarks
+benchmarks-fft:
+	@echo "$(BLUE)Running FFT benchmarks...$(NC)"
+	@$(DOTNET) run -c $(BUILD_CONFIG) --project tests/naudio-visualizer.FftBenchmarks/naudio-visualizer.FftBenchmarks.csproj
+
 ## health-check: Run application health checks
 health-check:
 	@echo "$(BLUE)Running health checks...$(NC)"

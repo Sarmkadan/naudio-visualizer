@@ -24,6 +24,7 @@ NAudio Visualizer is a real-time audio visualizer built on NAudio for capture an
 - [ValidationAndStringUtilityTests](#validationandstringutilitytests)
 - [AudioBufferAndEventBusTests](#audiobufferandeventbustests)
 - [WaveformServiceBenchmarks](#waveformservicebenchmarks)
+- [FftBenchmarks](#fftbenchmarks)
 - [MathUtility](#mathutility)
 - [MathUtilityTests](#mathutilitytests)
 - [EventPublisher](#eventpublisher)
@@ -934,6 +935,65 @@ float[] smoothed = benchmarks.ApplySmoothingFilter();
 // Run all benchmarks and display results
 WaveformServiceBenchmarks.Program.Main(new string[0]);
 ```
+
+## FftBenchmarks
+
+`FftBenchmarks` is a benchmark class for measuring the performance of FFT (Fast Fourier Transform) operations in the `SpectrumAnalyzer` class. It uses BenchmarkDotNet with `[MemoryDiagnoser]` to provide detailed performance metrics including execution time, memory allocation, and other diagnostic information for FFT sizes 256, 1024, 4096, and 16384.
+
+### Running the Benchmarks
+
+```bash
+# From the project root
+dotnet run -c Release --project tests/naudio-visualizer.FftBenchmarks/naudio-visualizer.FftBenchmarks.csproj
+
+# Or using make
+make benchmarks-fft
+```
+
+### Usage Example
+
+```csharp
+using NAudioVisualizer.FftBenchmarks;
+using NAudioVisualizer.Domain.Models;
+using NAudioVisualizer.Services;
+
+// Create benchmark instance
+var benchmarks = new FftBenchmarks();
+
+// Initialize the benchmark (required before running any benchmarks)
+benchmarks.Setup();
+
+// Run FFT at size 256
+SpectrumData spectrum256 = benchmarks.Fft_256();
+
+// Run FFT at size 1024
+SpectrumData spectrum1024 = benchmarks.Fft_1024();
+
+// Run FFT at size 4096
+SpectrumData spectrum4096 = benchmarks.Fft_4096();
+
+// Run FFT at size 16384
+SpectrumData spectrum16384 = benchmarks.Fft_16384();
+
+// Run all benchmarks and display results
+FftBenchmarks.Program.Main(new string[0]);
+```
+
+### Expected Output
+
+The benchmark will produce a table comparing the four FFT sizes:
+
+| Method | Mean | Error | StdDev | Gen0 | Allocated |
+|--------|------|-------|--------|------|-----------|
+| Fft_256 | ~X µs | ... | ... | ... | X KB |
+| Fft_1024 | ~X µs | ... | ... | ... | X KB |
+| Fft_4096 | ~X µs | ... | ... | ... | X KB |
+| Fft_16384 | ~X µs | ... | ... | ... | X KB |
+
+The `[MemoryDiagnoser]` attribute tracks:
+- **Gen0/Gen1/Gen2**: Garbage collection counts
+- **Allocated**: Memory allocated per operation
+- **Mean/Error/StdDev**: Execution time statistics
 
 ## MathUtility
 
