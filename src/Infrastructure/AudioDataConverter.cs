@@ -5,6 +5,9 @@
 // =============================================================================
 
 using System;
+using System.Buffers.Binary;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using NAudioVisualizer.Domain.Models;
 
 namespace NAudioVisualizer.Infrastructure;
@@ -77,21 +80,55 @@ public class AudioDataConverter
             throw new ArgumentNullException(nameof(samples));
 
         var bytes = new byte[samples.Length * 2];
+        FloatToInt16Pcm(samples, bytes);
+        return bytes;
+    }
 
-        for (int i = 0; i < samples.Length; i++)
+    /// <summary>
+    /// Converts float samples to 16-bit little-endian PCM, writing into <paramref name="destination"/>.
+    /// Samples are clamped to -1.0 to 1.0 before conversion.
+    /// </summary>
+    /// <param name="samples">The source samples.</param>
+    /// <param name="destination">The buffer to write into; must hold at least <c>samples.Length * 2</c> bytes.</param>
+    /// <returns>The number of bytes written.</returns>
+    /// <exception cref="ArgumentException"><paramref name="destination"/> is too small.</exception>
+    public static int FloatToInt16Pcm(ReadOnlySpan<float> samples, Span<byte> destination)
+    {
+        int byteCount = samples.Length * 2;
+        if (destination.Length < byteCount)
+            throw new ArgumentException("Destination is too small for the converted samples.", nameof(destination));
+
+        int i = 0;
+        if (CanVectorize)
         {
-            // Clamp to -1.0 to 1.0
-            float sample = Math.Clamp(samples[i], -1f, 1f);
+            Span<short> pcm = MemoryMarshal.Cast<byte, short>(destination.Slice(0, byteCount));
+            int step = Vector<short>.Count;
 
-            // Convert to 16-bit integer
-            short value = (short)(sample * Int16MaxValue);
+            for (; i + step <= samples.Length; i += step)
+            {
+                var lo = new Vector<float>(samples.Slice(i));
+                var hi = new Vector<float>(samples.Slice(i + Vector<float>.Count));
 
-            // Convert to bytes (little-endian)
-            bytes[i * 2] = (byte)(value & 0xFF);
-            bytes[i * 2 + 1] = (byte)((value >> 8) & 0xFF);
+                // Vector min/max do not propagate NaN the way Math.Clamp does; keep such blocks on the scalar path.
+                if (!Vector.EqualsAll(lo, lo) || !Vector.EqualsAll(hi, hi))
+                {
+                    WriteScalarInt16(samples, destination, i, i + step);
+                    continue;
+                }
+
+                var min = new Vector<float>(-1f);
+                var max = new Vector<float>(1f);
+                var scale = new Vector<float>(Int16MaxValue);
+
+                // Values are within [-32767, 32767] after clamping, so truncation and narrowing never overflow.
+                Vector<int> loInt = Vector.ConvertToInt32(Vector.Min(Vector.Max(lo, min), max) * scale);
+                Vector<int> hiInt = Vector.ConvertToInt32(Vector.Min(Vector.Max(hi, min), max) * scale);
+                Vector.Narrow(loInt, hiInt).CopyTo(pcm.Slice(i));
+            }
         }
 
-        return bytes;
+        WriteScalarInt16(samples, destination, i, samples.Length);
+        return byteCount;
     }
 
     /// <summary>
@@ -102,19 +139,65 @@ public class AudioDataConverter
         if (bytes is null)
             throw new ArgumentNullException(nameof(bytes));
 
+        var samples = new float[bytes.Length / 2];
+        Int16PcmToFloat(bytes, samples);
+        return samples;
+    }
+
+    /// <summary>
+    /// Converts 16-bit little-endian PCM to float samples in the range -1.0 to 1.0, writing into <paramref name="destination"/>.
+    /// A trailing odd byte is ignored.
+    /// </summary>
+    /// <param name="bytes">The 16-bit PCM data.</param>
+    /// <param name="destination">The buffer to write into; must hold at least <c>bytes.Length / 2</c> samples.</param>
+    /// <returns>The number of samples written.</returns>
+    /// <exception cref="ArgumentException"><paramref name="destination"/> is too small.</exception>
+    public static int Int16PcmToFloat(ReadOnlySpan<byte> bytes, Span<float> destination)
+    {
         int sampleCount = bytes.Length / 2;
-        var samples = new float[sampleCount];
+        if (destination.Length < sampleCount)
+            throw new ArgumentException("Destination is too small for the converted samples.", nameof(destination));
 
-        for (int i = 0; i < sampleCount; i++)
+        int i = 0;
+        if (CanVectorize)
         {
-            // Read 16-bit value (little-endian)
-            short value = (short)((bytes[i * 2 + 1] << 8) | bytes[i * 2]);
+            ReadOnlySpan<short> pcm = MemoryMarshal.Cast<byte, short>(bytes.Slice(0, sampleCount * 2));
+            int step = Vector<short>.Count;
+            var scale = new Vector<float>(32768f);
 
-            // Convert to float
-            samples[i] = value / 32768f;
+            for (; i + step <= sampleCount; i += step)
+            {
+                // Widening keeps every int16 value exact, and division by a power of two is exact in float,
+                // so the result matches the scalar `value / 32768f` bit for bit.
+                Vector.Widen(new Vector<short>(pcm.Slice(i)), out Vector<int> lo, out Vector<int> hi);
+                (Vector.ConvertToSingle(lo) / scale).CopyTo(destination.Slice(i));
+                (Vector.ConvertToSingle(hi) / scale).CopyTo(destination.Slice(i + Vector<float>.Count));
+            }
         }
 
-        return samples;
+        for (; i < sampleCount; i++)
+        {
+            short value = BinaryPrimitives.ReadInt16LittleEndian(bytes.Slice(i * 2));
+            destination[i] = value / 32768f;
+        }
+
+        return sampleCount;
+    }
+
+    /// <summary>
+    /// True when the vectorized 16-bit paths can be used: SIMD is available and the platform is little-endian,
+    /// so the in-memory layout of <c>short</c> matches the PCM byte order.
+    /// </summary>
+    private static bool CanVectorize => Vector.IsHardwareAccelerated && BitConverter.IsLittleEndian;
+
+    private static void WriteScalarInt16(ReadOnlySpan<float> samples, Span<byte> destination, int start, int end)
+    {
+        for (int k = start; k < end; k++)
+        {
+            // Clamp to -1.0 to 1.0, then convert to 16-bit little-endian
+            short value = (short)(Math.Clamp(samples[k], -1f, 1f) * Int16MaxValue);
+            BinaryPrimitives.WriteInt16LittleEndian(destination.Slice(k * 2), value);
+        }
     }
 
     /// <summary>

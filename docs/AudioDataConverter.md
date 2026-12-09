@@ -52,6 +52,18 @@ Converts a byte array representing 16-bit PCM data into an array of normalized f
 *   **Returns**: `float[]` – The array of float samples normalized between -1.0 and 1.0.
 *   **Throws**: `ArgumentNullException` if `pcmData` is null. Throws `ArgumentException` if the byte array length is not even.
 
+### `FloatToInt16Pcm` (span overload)
+Writes 16-bit little-endian PCM into a caller-provided buffer, without allocating.
+*   **Parameters**: `ReadOnlySpan<float> samples` – The source samples (clamped to -1.0 to 1.0). `Span<byte> destination` – Must hold at least `samples.Length * 2` bytes.
+*   **Returns**: `int` – The number of bytes written.
+*   **Throws**: `ArgumentException` if `destination` is too small.
+
+### `Int16PcmToFloat` (span overload)
+Decodes 16-bit little-endian PCM into a caller-provided sample buffer, without allocating. A trailing odd byte is ignored.
+*   **Parameters**: `ReadOnlySpan<byte> bytes` – The PCM data. `Span<float> destination` – Must hold at least `bytes.Length / 2` samples.
+*   **Returns**: `int` – The number of samples written.
+*   **Throws**: `ArgumentException` if `destination` is too small.
+
 ### `ExtractChannel`
 Extracts a single channel from an interleaved multi-channel float array.
 *   **Parameters**: `float[] interleavedSamples` – The source array containing interleaved channel data. `int channelIndex` – The zero-based index of the channel to extract. `int totalChannels` – The total number of channels in the source data.
