@@ -121,6 +121,62 @@ public class AudioBufferAndEventBusTests
     }
 
     /// <summary>
+    /// Tests that stereo duration divides the interleaved sample count by sample rate and channel count.
+    /// </summary>
+    [Fact]
+    public void GetDurationSeconds_StereoInterleavedSamples_DividesByChannelCount()
+    {
+        var buffer = new AudioBuffer(capacity: 96000, sampleRate: 48000, channelCount: 2);
+        buffer.Write(new float[96000]); // 96000 interleaved samples = 48000 frames = 1.0 seconds
+
+        var duration = buffer.GetDurationSeconds();
+
+        duration.Should().BeApproximately(1.0, precision: 0.001);
+    }
+
+    /// <summary>
+    /// Tests that mono duration equals the sample count divided by sample rate.
+    /// </summary>
+    [Fact]
+    public void GetDurationSeconds_MonoSamples_DividesBySampleRateOnly()
+    {
+        var buffer = new AudioBuffer(capacity: 96000, sampleRate: 48000, channelCount: 1);
+        buffer.Write(new float[96000]); // 96000 samples / 48000 Hz = 2.0 seconds
+
+        var duration = buffer.GetDurationSeconds();
+
+        duration.Should().BeApproximately(2.0, precision: 0.001);
+    }
+
+    /// <summary>
+    /// Tests that duration is zero when the channel count is not positive, instead of Infinity or NaN.
+    /// </summary>
+    [Fact]
+    public void GetDurationSeconds_ZeroChannelCount_ReturnsZero()
+    {
+        var buffer = new AudioBuffer(capacity: 96000, sampleRate: 48000, channelCount: 0);
+        buffer.Write(new float[96000]);
+
+        var duration = buffer.GetDurationSeconds();
+
+        duration.Should().Be(0);
+    }
+
+    /// <summary>
+    /// Tests that duration is zero when the sample rate is not positive, instead of Infinity or NaN.
+    /// </summary>
+    [Fact]
+    public void GetDurationSeconds_ZeroSampleRate_ReturnsZero()
+    {
+        var buffer = new AudioBuffer(capacity: 96000, sampleRate: 0, channelCount: 2);
+        buffer.Write(new float[96000]);
+
+        var duration = buffer.GetDurationSeconds();
+
+        duration.Should().Be(0);
+    }
+
+    /// <summary>
     /// Tests that reading with insufficient samples returns zero-padded results and reports correct actual samples read.
     /// </summary>
     [Fact]

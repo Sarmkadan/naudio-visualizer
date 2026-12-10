@@ -197,12 +197,17 @@ public sealed class AudioBuffer
 
     /// <summary>
     /// Gets the duration of audio in the buffer (seconds).
+    /// Count holds interleaved samples across all channels, so duration is Count / (SampleRate * ChannelCount).
+    /// Returns 0 when SampleRate or ChannelCount is not positive.
     /// </summary>
     public double GetDurationSeconds()
     {
         lock (_lock)
         {
-            return (double)Count / SampleRate;
+            if (SampleRate <= 0 || ChannelCount <= 0)
+                return 0;
+
+            return (double)Count / ((double)SampleRate * ChannelCount);
         }
     }
 

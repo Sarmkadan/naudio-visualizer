@@ -104,7 +104,10 @@ public class AudioMetadata
     /// </summary>
     public void UpdateDuration()
     {
-        CurrentDurationSeconds = (double)TotalSamplesCaptured / SampleRate;
+        // TotalSamplesCaptured counts interleaved samples across all channels.
+        CurrentDurationSeconds = SampleRate <= 0 || ChannelCount <= 0
+            ? 0
+            : TotalSamplesCaptured / ((double)SampleRate * ChannelCount);
         LastUpdateTime = DateTime.UtcNow;
     }
 
