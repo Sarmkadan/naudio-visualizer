@@ -229,6 +229,57 @@ public class SpectrumAnalyzerTests
         dominantFreq.Should().BeInRange(1000f - binWidth, 1000f + binWidth);
     }
 
+    private static SpectrumData CreateSpectrum(params float[] magnitudes)
+    {
+        return new SpectrumData(magnitudes, new float[magnitudes.Length], SampleRate, DefaultFftSize);
+    }
+
+    [Fact]
+    public void UpdatePeakHolds_LinearSpectrumSilentAfterPeak_DecaysHoldByDecayRateInDb()
+    {
+        // Arrange: linear hold of 1.0 decaying at 20 dB/s
+        var analyzer = new SpectrumAnalyzer { PeakHoldDecayDbPerSecond = 20f };
+        analyzer.UpdatePeakHolds(CreateSpectrum(1f), elapsedSeconds: 1.0);
+
+        // Act: current value drops to 0 for one second
+        analyzer.UpdatePeakHolds(CreateSpectrum(0f), elapsedSeconds: 1.0);
+
+        // Assert: 20 dB is a factor of 10^(-1) = 0.1 on linear magnitudes
+        analyzer.GetPeakHolds()![0].Should().BeApproximately(0.1f, 0.001f);
+    }
+
+    [Fact]
+    public void UpdatePeakHolds_LogScaleSpectrum_DecaysHoldBySubtractingDecayInDb()
+    {
+        // Arrange: log-scaled hold at 0 dB (magnitude 1.0) decaying at 20 dB/s
+        var analyzer = new SpectrumAnalyzer { PeakHoldDecayDbPerSecond = 20f };
+        SpectrumData first = CreateSpectrum(1f);
+        analyzer.ConvertToLogScale(first);
+        analyzer.UpdatePeakHolds(first, elapsedSeconds: 1.0);
+
+        // Act: current value is -60 dB, well below the hold
+        SpectrumData second = CreateSpectrum(0.001f);
+        analyzer.ConvertToLogScale(second);
+        analyzer.UpdatePeakHolds(second, elapsedSeconds: 1.0);
+
+        // Assert: hold decays by exactly 20 dB
+        analyzer.GetPeakHolds()![0].Should().BeApproximately(-20f, 0.001f);
+    }
+
+    [Fact]
+    public void UpdatePeakHolds_RisingMagnitude_ReplacesHoldImmediately()
+    {
+        // Arrange
+        var analyzer = new SpectrumAnalyzer { PeakHoldDecayDbPerSecond = 20f };
+        analyzer.UpdatePeakHolds(CreateSpectrum(1f), elapsedSeconds: 1.0);
+
+        // Act: a larger magnitude arrives with no elapsed decay
+        analyzer.UpdatePeakHolds(CreateSpectrum(3f), elapsedSeconds: 1.0);
+
+        // Assert
+        analyzer.GetPeakHolds()![0].Should().Be(3f);
+    }
+
     [Fact]
     public void Constructor_DefaultOptions_CreatesAnalyzer()
     {

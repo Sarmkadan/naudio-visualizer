@@ -477,6 +477,8 @@ public sealed class SpectrumAnalyzer
     /// Updates peak-hold values for each frequency bin using the current spectrum frame.
     /// Peaks rise instantly and decay at <see cref="PeakHoldDecayDbPerSecond"/> dB per second,
     /// normalized against the actual elapsed time so the decay is frame-rate independent.
+    /// The decay is always applied in the dB domain: log-scale values are reduced by the dB amount,
+    /// while linear magnitudes are multiplied by <c>10^(-dB / 20)</c>.
     /// </summary>
     /// <param name="spectrum">The current spectrum frame to compare against held peaks.</param>
     /// <param name="elapsedSeconds">
@@ -501,7 +503,9 @@ public sealed class SpectrumAnalyzer
             return;
         }
 
-        float decayAmount = PeakHoldDecayDbPerSecond * (float)elapsedSeconds;
+        float decayDb = PeakHoldDecayDbPerSecond * (float)elapsedSeconds;
+        float linearDecayFactor = (float)Math.Pow(10, -decayDb / 20.0);
+        bool isLogScale = spectrum.IsLogScale;
 
         for (int i = 0; i < magnitudes.Length; i++)
         {
@@ -511,7 +515,10 @@ public sealed class SpectrumAnalyzer
             }
             else
             {
-                _peakHolds[i] = Math.Max(_peakHolds[i] - decayAmount, magnitudes[i]);
+                float decayed = isLogScale
+                    ? _peakHolds[i] - decayDb
+                    : _peakHolds[i] * linearDecayFactor;
+                _peakHolds[i] = Math.Max(decayed, magnitudes[i]);
             }
         }
     }
