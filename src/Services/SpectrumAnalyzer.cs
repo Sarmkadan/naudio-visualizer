@@ -127,10 +127,12 @@ public sealed class SpectrumAnalyzer
     /// The captured audio frame. Must pass <see cref="AudioFrame.IsValid()"/>.
     /// </param>
     /// <param name="fftSize">
-    /// FFT window size in samples. Must be a power of two in the range
+    /// FFT window size in samples, in the range
     /// [<see cref="AudioConstants.FFT_MINIMUM"/>, <see cref="AudioConstants.FFT_MAXIMUM"/>].
     /// Values outside this range are silently clamped to
-    /// <see cref="AudioConstants.DEFAULT_FFT_SIZE"/> (2048). Common values: 512, 1024, 2048, 4096.
+    /// <see cref="AudioConstants.DEFAULT_FFT_SIZE"/> (2048). Values inside the range that are not
+    /// a power of two are rounded up to the next power of two (e.g. 1000 becomes 1024); the
+    /// effective size is reported in <see cref="SpectrumData.FftSize"/>. Common values: 512, 1024, 2048, 4096.
     /// </param>
     /// <returns>
     /// A <see cref="SpectrumData"/> containing <c>fftSize / 2</c> linear magnitude bins.
@@ -193,7 +195,8 @@ public sealed class SpectrumAnalyzer
         if (fftSize < AudioConstants.FFT_MINIMUM || fftSize > AudioConstants.FFT_MAXIMUM)
             return AudioConstants.DEFAULT_FFT_SIZE;
 
-        return fftSize;
+        // Round up to a power of two so the radix-2 FFT covers the whole window and bin spacing stays sampleRate / fftSize.
+        return (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)fftSize);
     }
 
     /// <summary>
@@ -227,7 +230,7 @@ public sealed class SpectrumAnalyzer
     /// </summary>
     private float[] ComputeMagnitudeSpectrum(Complex[] samples)
     {
-        FastFourierTransform.FFT(true, (int)Math.Log(samples.Length, 2), samples);
+        FastFourierTransform.FFT(true, System.Numerics.BitOperations.Log2((uint)samples.Length), samples);
 
         var magnitudes = new float[samples.Length / 2];
         for (int i = 0; i < samples.Length / 2; i++)

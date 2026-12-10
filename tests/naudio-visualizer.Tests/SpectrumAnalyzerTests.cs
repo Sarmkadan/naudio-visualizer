@@ -209,6 +209,27 @@ public class SpectrumAnalyzerTests
     }
 
     [Fact]
+    public void AnalyzeSpectrum_NonPowerOfTwoFftSize_RoundsUpAndPeaksWithinOneBin()
+    {
+        // Arrange: pure 1 kHz sine at 44.1 kHz
+        var frame = CreateSineFrame(1000f, 1f);
+        var analyzer = new SpectrumAnalyzer();
+
+        // Act: 1000 is in range but not a power of two
+        SpectrumData spectrum = analyzer.AnalyzeSpectrum(frame, fftSize: 1000);
+
+        // Assert: effective FFT size is a power of two (1000 rounds up to 1024)
+        spectrum.FftSize.Should().Be(1024);
+        System.Numerics.BitOperations.IsPow2(spectrum.FftSize).Should().BeTrue();
+        spectrum.GetData().Length.Should().Be(spectrum.FftSize / 2);
+
+        // Peak lies within one bin (SampleRate / 1024 ≈ 43 Hz) of 1 kHz
+        float binWidth = (float)SampleRate / spectrum.FftSize;
+        float dominantFreq = analyzer.FindDominantFrequency(spectrum);
+        dominantFreq.Should().BeInRange(1000f - binWidth, 1000f + binWidth);
+    }
+
+    [Fact]
     public void Constructor_DefaultOptions_CreatesAnalyzer()
     {
         // Arrange & Act
