@@ -8,7 +8,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using NAudio.Wave;
@@ -26,17 +25,11 @@ public sealed class AudioCaptureService : IDisposable
 {
     private const int DefaultBitDepth = 16;
     private const int BytesPerSample = 2; // 16 bits = 2 bytes
-    /// <summary>
-    /// Interval in milliseconds to poll for stop recording.
-    /// </summary>
-    private const int StopPollIntervalMs = 50;
     private static readonly int[] CommonSampleRates = { AudioConstants.SAMPLE_RATE_44100, AudioConstants.SAMPLE_RATE_48000, AudioConstants.SAMPLE_RATE_96000, AudioConstants.SAMPLE_RATE_192000 };
 
     private WaveInEvent? _waveInput;
     private WaveFileWriter? _waveFileWriter;
     private AudioBuffer? _audioBuffer;
-    private CancellationTokenSource? _cancellationTokenSource;
-    private Task? _captureTask;
     private AudioMetadata? _currentMetadata;
     private readonly List<AudioDevice> _availableDevices = [];
     private bool _isDisposed;
@@ -163,6 +156,9 @@ public sealed class AudioCaptureService : IDisposable
         ThrowIfDisposed();
         ValidateInitializationParameters(deviceIndex, sampleRate, channelCount);
 
+        // Release a previously initialized device so its handlers and native handle don't leak.
+        ReleaseDevice();
+
         try
         {
             InitializeWaveInput(deviceIndex, sampleRate, channelCount);
@@ -237,20 +233,10 @@ public sealed class AudioCaptureService : IDisposable
         if (_isRecording)
             return;
 
-        _cancellationTokenSource = new CancellationTokenSource();
-
         try
         {
             _waveInput.StartRecording();
             _isRecording = true;
-
-            _captureTask = Task.Run(async () =>
-            {
-                while (!_cancellationTokenSource.Token.IsCancellationRequested)
-                {
-                    await Task.Delay(50).ConfigureAwait(false);
-                }
-            }, _cancellationTokenSource.Token);
 
             if (_currentMetadata is not null)
             {
@@ -275,7 +261,8 @@ public sealed class AudioCaptureService : IDisposable
     }
 
     /// <summary>
-    /// Stops recording audio.
+    /// Stops recording audio. The device and audio buffer are kept, so recording can be started again
+    /// and <see cref="GetBufferedAudio"/> still returns the captured audio. No-op when not recording.
     /// </summary>
     public async Task StopRecordingAsync()
     {
@@ -288,12 +275,6 @@ public sealed class AudioCaptureService : IDisposable
         {
             _waveInput.StopRecording();
             _isRecording = false;
-            _cancellationTokenSource?.Cancel();
-
-            if (_captureTask is not null)
-            {
-                await _captureTask;
-            }
 
             if (_currentMetadata is not null)
             {
@@ -302,8 +283,7 @@ public sealed class AudioCaptureService : IDisposable
 
             _logRecordingStopped(_logger, null);
 
-            // Clean up resources and detach event handlers after stopping
-            Cleanup();
+            await Task.CompletedTask;
         }
         catch (InvalidOperationException ex)
         {
@@ -514,6 +494,23 @@ public sealed class AudioCaptureService : IDisposable
     }
 
     /// <summary>
+    /// Stops any active recording and disposes the current device and buffer, if present.
+    /// </summary>
+    private void ReleaseDevice()
+    {
+        if (_waveInput is null)
+            return;
+
+        if (_isRecording)
+        {
+            _waveInput.StopRecording();
+            _isRecording = false;
+        }
+
+        Cleanup();
+    }
+
+    /// <summary>
     /// Cleans up resources.
     /// </summary>
     private void Cleanup()
@@ -526,8 +523,6 @@ public sealed class AudioCaptureService : IDisposable
         _waveFileWriter?.Dispose();
         _waveFileWriter = null;
         _audioBuffer = null;
-        _cancellationTokenSource?.Dispose();
-        _cancellationTokenSource = null;
     }
 
     /// <summary>
@@ -545,15 +540,7 @@ public sealed class AudioCaptureService : IDisposable
         if (_isDisposed)
             return;
 
-        if (_isRecording)
-        {
-            _waveInput?.StopRecording();
-            _isRecording = false;
-        }
-
-        _cancellationTokenSource?.Cancel();
-
-        Cleanup();
+        ReleaseDevice();
         _isDisposed = true;
         GC.SuppressFinalize(this);
     }

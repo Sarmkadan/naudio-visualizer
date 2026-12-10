@@ -346,5 +346,84 @@ public class AudioCaptureServiceTests
             .WithMessage("*SampleRate must be between 8000 and 192000 Hz*")
             .WithMessage("*BufferMilliseconds must be greater than 0*");
     }
+
+    [Fact]
+    public async Task StopRecordingAsync_WithoutStart_ShouldBeNoOp()
+    {
+        // Arrange
+        using var service = new AudioCaptureService();
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => service.StopRecordingAsync());
+
+        // Assert
+        exception.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task StartRecordingAsync_WithoutInitialize_ShouldThrowInvalidOperationException()
+    {
+        // Arrange
+        using var service = new AudioCaptureService();
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => service.StartRecordingAsync());
+
+        // Assert
+        exception.Should().NotBeNull().And.BeOfType<InvalidOperationException>();
+    }
+
+    [Fact(Skip = "Disposes a WaveInEvent, which needs winmm (Windows only)")]
+    public void Initialize_CalledTwice_ShouldReplaceBufferWithoutThrowing()
+    {
+        // Arrange
+        using var service = new AudioCaptureService();
+        service.Initialize(0, TestSampleRate, TestChannelCount);
+        var firstBuffer = service.GetAudioBuffer();
+
+        // Act
+        var exception = Record.Exception(() => service.Initialize(0, TestSampleRate, TestChannelCount));
+
+        // Assert
+        exception.Should().BeNull();
+        service.GetAudioBuffer().Should().NotBeNull().And.NotBeSameAs(firstBuffer);
+    }
+
+    [Fact]
+    public void Dispose_CalledTwice_ShouldNotThrow()
+    {
+        // Arrange
+        var service = new AudioCaptureService();
+
+        // Act
+        var exception = Record.Exception(() =>
+        {
+            service.Dispose();
+            service.Dispose();
+        });
+
+        // Assert
+        exception.Should().BeNull();
+    }
+
+    [Fact(Skip = "Requires an audio input device to start capture")]
+    public async Task StopRecordingAsync_AfterStop_KeepsBufferAndAllowsRestart()
+    {
+        // Arrange
+        int deviceIndex = GetValidDeviceIndex();
+        using var service = new AudioCaptureService();
+        service.Initialize(deviceIndex, TestSampleRate, TestChannelCount);
+        await service.StartRecordingAsync();
+        await Task.Delay(TestBufferDurationMs);
+
+        // Act
+        await service.StopRecordingAsync();
+
+        // Assert - buffer survives the stop and the device can be restarted
+        service.GetBufferedAudio().Should().NotBeNull();
+        var restartException = await Record.ExceptionAsync(() => service.StartRecordingAsync());
+        restartException.Should().BeNull();
+        await service.StopRecordingAsync();
+    }
 }
 
