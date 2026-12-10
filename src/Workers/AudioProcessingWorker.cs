@@ -23,6 +23,7 @@ public sealed class AudioProcessingWorker : IDisposable
     private CancellationTokenSource? _cancellationTokenSource;
     private Task? _workerTask;
     private bool _isRunning;
+    private bool _disposed;
     private readonly object _lockObject = new();
     /// <summary>
     /// Interval in milliseconds for polling when no tasks are available.
@@ -75,7 +76,7 @@ public sealed class AudioProcessingWorker : IDisposable
         {
             try
             {
-                await _workerTask;
+                await _workerTask.ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -178,12 +179,11 @@ public sealed class AudioProcessingWorker : IDisposable
         try
         {
             await task.ExecuteAsync(cancellationToken).ConfigureAwait(false);
-            stopwatch.Stop();
-
-            if (_logger is not null)
-                _logger.Debug($"AudioProcessingWorker task completed (state={(_isRunning ? "running" : "stopped")}, task='{task.Name}', elapsed={stopwatch.ElapsedMilliseconds}ms).");
-
-            task.OnComplete?.Invoke();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The worker is stopping; this is not a task failure, so OnError is not invoked.
+            throw;
         }
         catch (Exception ex)
         {
@@ -194,17 +194,42 @@ public sealed class AudioProcessingWorker : IDisposable
 
             // Call error handler if provided
             task.OnError?.Invoke(ex);
+            return;
+        }
+
+        stopwatch.Stop();
+
+        if (_logger is not null)
+            _logger.Debug($"AudioProcessingWorker task completed (state={(_isRunning ? "running" : "stopped")}, task='{task.Name}', elapsed={stopwatch.ElapsedMilliseconds}ms).");
+
+        // Completion callback runs outside the failure path; its exceptions are logged, not reported as task failures.
+        try
+        {
+            task.OnComplete?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            if (_logger is not null)
+                _logger.Error($"AudioProcessingWorker OnComplete callback failed (state={(_isRunning ? "running" : "stopped")}, task='{task.Name}').", ex);
         }
     }
 
-    /// <summary>Releases the resources used by the worker.</summary>
+    /// <summary>
+    /// Stops the worker (waiting up to 5 seconds) and releases its cancellation source.
+    /// Idempotent: calls after the first one are no-ops.
+    /// </summary>
     public void Dispose()
     {
-        if (_isRunning)
-            StopAsync().Wait(TimeSpan.FromSeconds(5));
+        lock (_lockObject)
+        {
+            if (_disposed)
+                return;
 
+            _disposed = true;
+        }
+
+        StopAsync().Wait(TimeSpan.FromSeconds(5));
         _cancellationTokenSource?.Dispose();
-        _workerTask?.Dispose();
 
         if (_logger is not null)
             _logger.Info("AudioProcessingWorker disposed (state=disposed).");
