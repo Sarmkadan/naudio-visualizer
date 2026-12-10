@@ -4,6 +4,7 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.Runtime.CompilerServices;
 using FluentAssertions;
 using Moq;
 using NAudioVisualizer.Caching;
@@ -300,5 +301,60 @@ public class AudioBufferAndEventBusTests
         bus.Publish("after-dispose");
 
         mockHandler.Verify(h => h.OnEvent(It.IsAny<string>()), Times.Never);
+    }
+
+    /// <summary>
+    /// Tests that a subscription whose handler is referenced only by the bus still receives events after a full garbage collection.
+    /// </summary>
+    [Fact]
+    public void Publish_AfterGarbageCollection_CapturingHandlerIsStillInvoked()
+    {
+        var bus = new EventBus();
+        var counter = new InvocationCounter();
+
+        SubscribeWithCapturingLambda(bus, counter);
+        CollectGarbage();
+        bus.Publish("after-gc");
+
+        counter.Count.Should().Be(1);
+    }
+
+    /// <summary>
+    /// Tests that disposing a subscription stops delivery, including after a full garbage collection.
+    /// </summary>
+    [Fact]
+    public void Publish_AfterDisposeAndGarbageCollection_HandlerIsNotInvoked()
+    {
+        var bus = new EventBus();
+        var counter = new InvocationCounter();
+
+        var token = SubscribeWithCapturingLambda(bus, counter);
+        bus.Publish("before-dispose");
+        token.Dispose();
+        CollectGarbage();
+        bus.Publish("after-dispose");
+
+        counter.Count.Should().Be(1);
+    }
+
+    private sealed class InvocationCounter
+    {
+        public int Count { get; private set; }
+
+        public void Increment() => Count++;
+    }
+
+    // Kept out of line so no JIT temp in the calling test frame keeps the lambda delegate alive.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IDisposable SubscribeWithCapturingLambda(EventBus bus, InvocationCounter counter)
+    {
+        return bus.Subscribe<string>(_ => counter.Increment());
+    }
+
+    private static void CollectGarbage()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
     }
 }

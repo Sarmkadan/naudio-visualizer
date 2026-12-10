@@ -12,11 +12,12 @@ namespace NAudioVisualizer.Events;
 /// <summary>
 /// Central event bus for the application using pub-sub pattern.
 /// Decouples event publishers from subscribers for better architecture.
-/// Thread-safe implementation with weak event support to prevent memory leaks.
+/// Thread-safe implementation. Handlers are held strongly until their subscription is disposed,
+/// so the <see cref="IDisposable"/> returned by <see cref="Subscribe{T}"/> must be kept to unsubscribe.
 /// </summary>
 public sealed class EventBus : IDisposable
 {
-    private readonly Dictionary<Type, List<WeakEventSubscription>> _subscriptions;
+    private readonly Dictionary<Type, List<IEventSubscription>> _subscriptions;
     private readonly object _lockObject = new();
     private bool _disposed;
 
@@ -25,7 +26,7 @@ public sealed class EventBus : IDisposable
     /// </summary>
     public EventBus()
     {
-        _subscriptions = new Dictionary<Type, List<WeakEventSubscription>>();
+        _subscriptions = new Dictionary<Type, List<IEventSubscription>>();
     }
 
     /// <summary>
@@ -46,11 +47,11 @@ public sealed class EventBus : IDisposable
 
             if (!_subscriptions.TryGetValue(eventType, out var handlers))
             {
-                handlers = new List<WeakEventSubscription>();
+                handlers = new List<IEventSubscription>();
                 _subscriptions[eventType] = handlers;
             }
 
-            var subscription = new WeakEventSubscription(handler, this, eventType);
+            var subscription = new EventSubscription<T>(handler, this, eventType);
             handlers.Add(subscription);
 
             return subscription;
@@ -68,55 +69,31 @@ public sealed class EventBus : IDisposable
         if (eventData is null)
             throw new ArgumentNullException(nameof(eventData));
 
-        List<WeakEventSubscription>? handlers;
+        List<IEventSubscription>? handlers;
 
         lock (_lockObject)
         {
             if (!_subscriptions.TryGetValue(typeof(T), out var allHandlers))
                 return;
 
-            handlers = new List<WeakEventSubscription>(allHandlers);
+            handlers = new List<IEventSubscription>(allHandlers);
         }
 
         // Publish outside the lock to prevent deadlocks
-        var deadSubscriptions = new List<WeakEventSubscription>();
-
         foreach (var subscription in handlers)
         {
             // Skip handlers unsubscribed after the snapshot was taken
             if (!subscription.IsActive)
                 continue;
 
-            if (subscription.IsAlive)
+            try
             {
-                try
-                {
-                    subscription.Handle(eventData);
-                }
-                catch (Exception ex)
-                {
-                    // Log but don't throw - allow other subscribers to process
-                    System.Diagnostics.Debug.WriteLine($"Error in event subscriber: {ex.Message}");
-                }
+                subscription.Invoke(eventData);
             }
-            else
+            catch (Exception ex)
             {
-                deadSubscriptions.Add(subscription);
-            }
-        }
-
-        // Clean up dead subscriptions
-        if (deadSubscriptions.Count > 0)
-        {
-            lock (_lockObject)
-            {
-                if (_subscriptions.TryGetValue(typeof(T), out var allHandlers))
-                {
-                    foreach (var dead in deadSubscriptions)
-                    {
-                        allHandlers.Remove(dead);
-                    }
-                }
+                // Log but don't throw - allow other subscribers to process
+                System.Diagnostics.Debug.WriteLine($"Error in event subscriber: {ex.Message}");
             }
         }
     }
@@ -173,11 +150,31 @@ public sealed class EventBus : IDisposable
     }
 
     /// <summary>
-    /// Internal class for managing weak event subscriptions.
+    /// Non-generic view of a subscription, so subscriptions for every event type can be stored together.
     /// </summary>
-    private sealed class WeakEventSubscription : IDisposable
+    private interface IEventSubscription : IDisposable
     {
-        private readonly WeakReference _handlerReference;
+        /// <summary>
+        /// Gets a value indicating whether this subscription is still registered with the bus.
+        /// </summary>
+        /// <returns><see langword="true"/> until the subscription has been disposed; otherwise, <see langword="false"/>.</returns>
+        bool IsActive { get; }
+
+        /// <summary>
+        /// Delivers the event data to the handler.
+        /// </summary>
+        /// <param name="eventData">An instance of the subscription's event type.</param>
+        /// <exception cref="InvalidCastException">Thrown when <paramref name="eventData"/> is not of the subscription's event type.</exception>
+        void Invoke(object eventData);
+    }
+
+    /// <summary>
+    /// Holds a strongly typed handler for one event type until it is disposed.
+    /// </summary>
+    /// <typeparam name="T">The event type this subscription handles.</typeparam>
+    private sealed class EventSubscription<T> : IEventSubscription where T : class
+    {
+        private readonly Action<T> _handler;
         private readonly EventBus _eventBus;
         private readonly Type _eventType;
         private volatile bool _active = true;
@@ -189,35 +186,23 @@ public sealed class EventBus : IDisposable
         public bool IsActive => _active;
 
         /// <summary>
-        /// Gets a value indicating whether the referenced handler is still alive.
+        /// Initializes a new instance of the <see cref="EventSubscription{T}"/> class.
         /// </summary>
-        /// <returns><see langword="true"/> if the referenced handler has not been garbage collected; otherwise, <see langword="false"/>.</returns>
-        public bool IsAlive => _handlerReference.IsAlive;
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="WeakEventSubscription"/> class.
-        /// </summary>
-        /// <param name="handler">The handler to reference weakly.</param>
+        /// <param name="handler">The handler to hold strongly until this subscription is disposed.</param>
         /// <param name="eventBus">The event bus that owns this subscription.</param>
         /// <param name="eventType">The type of event this subscription handles.</param>
-        public WeakEventSubscription(Delegate handler, EventBus eventBus, Type eventType)
+        public EventSubscription(Action<T> handler, EventBus eventBus, Type eventType)
         {
-            _handlerReference = new WeakReference(handler);
+            _handler = handler;
             _eventBus = eventBus;
             _eventType = eventType;
         }
 
         /// <summary>
-        /// Invokes the referenced handler with the given event data.
+        /// Delivers the event data to the handler.
         /// </summary>
-        /// <param name="eventData">The event data to deliver to the handler.</param>
-        public void Handle(object eventData)
-        {
-            if (_handlerReference.Target is Delegate handler)
-            {
-                handler.DynamicInvoke(eventData);
-            }
-        }
+        /// <param name="eventData">An instance of <typeparamref name="T"/>.</param>
+        public void Invoke(object eventData) => _handler((T)eventData);
 
         /// <summary>
         /// Unsubscribes this subscription from the owning event bus.
@@ -230,9 +215,9 @@ public sealed class EventBus : IDisposable
     }
 
     /// <summary>
-    /// Unsubscribe a specific weak subscription.
+    /// Removes a specific subscription from the bus.
     /// </summary>
-    private void Unsubscribe(WeakEventSubscription subscription, Type eventType)
+    private void Unsubscribe(IEventSubscription subscription, Type eventType)
     {
         lock (_lockObject)
         {
