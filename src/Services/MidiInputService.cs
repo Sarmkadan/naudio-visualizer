@@ -26,6 +26,7 @@ public sealed class MidiInputService : IDisposable
     private MidiIn? _midiIn;
     private int _activeDeviceIndex = -1;
     private CancellationTokenSource? _cts;
+    private CancellationTokenRegistration _ctsRegistration;
     private bool _isDisposed;
 
     // Added for tracking held notes
@@ -95,7 +96,7 @@ public sealed class MidiInputService : IDisposable
                 $"Device index {deviceIndex} is outside the available range of 0–{MidiIn.NumberOfDevices - 1}.");
 
         _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _cts.Token.Register(static state => _ = ((MidiInputService)state!).StopAsync(), this);
+        _ctsRegistration = _cts.Token.Register(static state => _ = ((MidiInputService)state!).StopAsync(), this);
 
         try
         {
@@ -140,7 +141,12 @@ public sealed class MidiInputService : IDisposable
         }
     }
 
-    private void ProcessMidiMessage(MidiEvent midiEvent)
+    /// <summary>
+    /// Decodes a MIDI message, publishes it as a <see cref="MidiNoteEvent"/> and updates the held-note set.
+    /// </summary>
+    /// <param name="midiEvent">The message to process. Non-note messages are ignored.</param>
+    /// <remarks>A NoteOn with velocity 0 is treated as a NoteOff, per the MIDI specification.</remarks>
+    internal void ProcessMidiMessage(MidiEvent midiEvent)
     {
         try
         {
@@ -164,49 +170,80 @@ public sealed class MidiInputService : IDisposable
             NoteReceived?.Invoke(this, new MidiNoteEventArgs { Note = evt });
             EventPublisher.Instance.Publish(evt);
 
-            // Update held notes and raise event if the set of held notes changed
-            lock (_heldNotesLock)
-            {
-                var key = (noteEvent.Channel, noteEvent.NoteNumber);
-                if (isNoteOn)
-                {
-                    if (_heldNoteCounts.TryGetValue(key, out var count))
-                    {
-                        _heldNoteCounts[key] = count + 1;
-                    }
-                    else
-                    {
-                        _heldNoteCounts[key] = 1;
-                    }
-                }
-                else
-                {
-                    if (_heldNoteCounts.TryGetValue(key, out var count))
-                    {
-                        if (count == 1)
-                        {
-                            _heldNoteCounts.Remove(key);
-                        }
-                        else
-                        {
-                            _heldNoteCounts[key] = count - 1;
-                        }
-                    }
-                }
-
-                // Generate the list of note names for currently held notes
-                var noteNames = _heldNoteCounts.Keys
-                    .Select(hn => MidiNoteEvent.GetNoteName(hn.NoteNumber))
-                    .OrderBy(n => n) // Sort for consistent display
-                    .ToList();
-
-                HeldNotesChanged?.Invoke(this, new HeldNotesChangedEventArgs(noteNames));
-            }
+            RaiseHeldNotesChanged(UpdateHeldNotes(noteEvent.Channel, noteEvent.NoteNumber, isNoteOn));
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"Error processing MIDI message: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Applies a note-on or note-off to the held-note counts for a channel and note number.
+    /// </summary>
+    /// <param name="channel">MIDI channel of the note.</param>
+    /// <param name="noteNumber">MIDI note number in the range 0–127.</param>
+    /// <param name="isNoteOn">
+    /// <c>true</c> to count a press; <c>false</c> to release one press. A release for a note that is not held is ignored.
+    /// </param>
+    /// <returns>
+    /// The sorted note names of all held notes when the set of held notes changed; otherwise <c>null</c>.
+    /// </returns>
+    internal IReadOnlyList<string>? UpdateHeldNotes(int channel, int noteNumber, bool isNoteOn)
+    {
+        lock (_heldNotesLock)
+        {
+            var key = (channel, noteNumber);
+            bool wasHeld = _heldNoteCounts.ContainsKey(key);
+
+            if (isNoteOn)
+            {
+                _heldNoteCounts[key] = _heldNoteCounts.GetValueOrDefault(key) + 1;
+            }
+            else if (wasHeld)
+            {
+                int count = _heldNoteCounts[key];
+                if (count == 1)
+                    _heldNoteCounts.Remove(key);
+                else
+                    _heldNoteCounts[key] = count - 1;
+            }
+
+            bool isHeld = _heldNoteCounts.ContainsKey(key);
+            return wasHeld == isHeld ? null : SnapshotHeldNoteNamesLocked();
+        }
+    }
+
+    /// <summary>
+    /// Forgets all held notes, for example when the device is closed while keys are down.
+    /// </summary>
+    /// <returns>
+    /// An empty list when notes were held and have now been cleared; otherwise <c>null</c>.
+    /// </returns>
+    internal IReadOnlyList<string>? ClearHeldNotes()
+    {
+        lock (_heldNotesLock)
+        {
+            if (_heldNoteCounts.Count == 0)
+                return null;
+
+            _heldNoteCounts.Clear();
+            return [];
+        }
+    }
+
+    private List<string> SnapshotHeldNoteNamesLocked() =>
+        _heldNoteCounts.Keys
+            .OrderBy(k => k.NoteNumber)
+            .ThenBy(k => k.Channel)
+            .Select(k => MidiNoteEvent.GetNoteName(k.NoteNumber))
+            .ToList();
+
+    private void RaiseHeldNotesChanged(IReadOnlyList<string>? noteNames)
+    {
+        // Raised outside _heldNotesLock so subscribers can safely call back into this service.
+        if (noteNames is not null)
+            HeldNotesChanged?.Invoke(this, new HeldNotesChangedEventArgs(noteNames));
     }
 
     private void OnMidiErrorReceived(object? sender, MidiInMessageEventArgs args)
@@ -217,15 +254,24 @@ public sealed class MidiInputService : IDisposable
 
     private void CleanupDevice()
     {
-        if (_midiIn is null)
-            return;
+        // Unhook the caller's token first so a cancelled earlier session cannot stop a newer one.
+        _ctsRegistration.Dispose();
+        _ctsRegistration = default;
+        _cts?.Dispose();
+        _cts = null;
 
-        _midiIn.Stop();
-        _midiIn.MessageReceived -= OnMidiMessageReceived;
-        _midiIn.ErrorReceived -= OnMidiErrorReceived;
-        _midiIn.Dispose();
-        _midiIn = null;
-        _activeDeviceIndex = -1;
+        if (_midiIn is not null)
+        {
+            _midiIn.Stop();
+            _midiIn.MessageReceived -= OnMidiMessageReceived;
+            _midiIn.ErrorReceived -= OnMidiErrorReceived;
+            _midiIn.Dispose();
+            _midiIn = null;
+            _activeDeviceIndex = -1;
+        }
+
+        // Cleared after the device stops so no message can re-add a note afterwards.
+        RaiseHeldNotesChanged(ClearHeldNotes());
     }
 
     private void ThrowIfDisposed()
@@ -241,7 +287,6 @@ public sealed class MidiInputService : IDisposable
             return;
 
         CleanupDevice();
-        _cts?.Dispose();
         _isDisposed = true;
         GC.SuppressFinalize(this);
     }
