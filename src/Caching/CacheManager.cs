@@ -33,6 +33,7 @@ public class CacheManager<TKey, TValue> where TKey : notnull
     private long _misses;
     private long _evictions;
     private long _expirations;
+    private long _accessSequence;
 
     /// <summary>
     /// Initializes a new instance of the cache manager.
@@ -63,7 +64,7 @@ public class CacheManager<TKey, TValue> where TKey : notnull
                 Value = value,
                 ExpiresAt = DateTime.UtcNow.Add(exp),
                 CreatedAt = DateTime.UtcNow,
-                LastAccessedAt = DateTime.UtcNow
+                LastAccessSequence = ++_accessSequence
             };
 
             _cache[key] = entry;
@@ -102,7 +103,7 @@ public class CacheManager<TKey, TValue> where TKey : notnull
             }
 
             // Update last accessed time for LRU
-            entry.LastAccessedAt = DateTime.UtcNow;
+            entry.LastAccessSequence = ++_accessSequence;
             value = entry.Value;
             _hits++;
             return true;
@@ -219,14 +220,14 @@ public class CacheManager<TKey, TValue> where TKey : notnull
             return;
 
         var oldestKey = default(TKey);
-        var oldestTime = DateTime.MaxValue;
+        var oldestSequence = long.MaxValue;
 
         foreach (var kvp in _cache)
         {
-            if (kvp.Value.LastAccessedAt < oldestTime)
+            if (kvp.Value.LastAccessSequence < oldestSequence)
             {
                 oldestKey = kvp.Key;
-                oldestTime = kvp.Value.LastAccessedAt;
+                oldestSequence = kvp.Value.LastAccessSequence;
             }
         }
 
@@ -289,9 +290,9 @@ public class CacheManager<TKey, TValue> where TKey : notnull
         public DateTime CreatedAt { get; set; }
 
         /// <summary>
-        /// Gets or sets the UTC time at which the entry was last accessed.
+        /// Gets or sets the monotonic access sequence number used for LRU ordering. Higher values are more recent.
         /// </summary>
-        public DateTime LastAccessedAt { get; set; }
+        public long LastAccessSequence { get; set; }
     }
 }
 
