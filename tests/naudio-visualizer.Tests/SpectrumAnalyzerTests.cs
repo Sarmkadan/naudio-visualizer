@@ -22,6 +22,20 @@ public class SpectrumAnalyzerTests
 {
     private const int SampleRate = 44100;
     private const int DefaultFftSize = 2048;
+    private const int DefaultBinCount = DefaultFftSize / 2 + 1;
+
+    /// <summary>
+    /// Builds a spectrum directly from magnitudes, bypassing the FFT.
+    /// </summary>
+    private static SpectrumData CreateSpectrum(float[] magnitudes, int sampleRate = SampleRate, int fftSize = DefaultFftSize)
+    {
+        var frequencies = new float[magnitudes.Length];
+        for (int i = 0; i < frequencies.Length; i++)
+        {
+            frequencies[i] = i * (float)sampleRate / fftSize;
+        }
+        return new SpectrumData(magnitudes, frequencies, sampleRate, fftSize);
+    }
 
     private static AudioFrame CreateSineFrame(float frequencyHz, float amplitude = 1f, int sampleRate = 44100, int durationMs = 500)
     {
@@ -278,6 +292,183 @@ public class SpectrumAnalyzerTests
 
         // Assert
         analyzer.GetPeakHolds()![0].Should().Be(3f);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(8)]
+    [InlineData(64)]
+    public void CalculateBandEnergies_AllOnesSpectrum_EveryBandAverageIsOne(int bandCount)
+    {
+        // Arrange
+        var spectrum = CreateSpectrum(Enumerable.Repeat(1f, DefaultBinCount).ToArray());
+        var analyzer = new SpectrumAnalyzer();
+
+        // Act
+        float[] bands = analyzer.CalculateBandEnergies(spectrum, bandCount);
+
+        // Assert
+        bands.Should().HaveCount(bandCount);
+        bands.Should().OnlyContain(b => Math.Abs(b - 1f) < 1e-6f);
+    }
+
+    [Fact]
+    public void CalculateBandEnergies_OneHotSpectrum_EachBinBelongsToExactlyOneBand()
+    {
+        // Arrange
+        var analyzer = new SpectrumAnalyzer();
+
+        for (int bin = 0; bin < DefaultBinCount; bin++)
+        {
+            var magnitudes = new float[DefaultBinCount];
+            magnitudes[bin] = 1f;
+
+            // Act
+            float[] bands = analyzer.CalculateBandEnergies(CreateSpectrum(magnitudes), bandCount: 8);
+
+            // Assert: a hot bin must be counted in one band only (no gaps, no overlaps)
+            bands.Count(b => b > 0f).Should().Be(1, $"bin {bin} must belong to exactly one band");
+        }
+    }
+
+    [Fact]
+    public void CalculateBandEnergies_BandCountEqualsBinCount_EveryBandHasAtLeastOneBin()
+    {
+        // Arrange: with one band per bin, any empty band would produce NaN (0 / 0)
+        var spectrum = CreateSpectrum(Enumerable.Repeat(1f, 16).ToArray());
+        var analyzer = new SpectrumAnalyzer();
+
+        // Act
+        float[] bands = analyzer.CalculateBandEnergies(spectrum, bandCount: 16);
+
+        // Assert
+        bands.Should().HaveCount(16);
+        bands.Should().OnlyContain(b => Math.Abs(b - 1f) < 1e-6f);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(DefaultBinCount + 1)]
+    public void CalculateBandEnergies_BandCountOutOfRange_ThrowsArgumentOutOfRangeException(int bandCount)
+    {
+        // Arrange
+        var spectrum = CreateSpectrum(new float[DefaultBinCount]);
+        var analyzer = new SpectrumAnalyzer();
+
+        // Act
+        Action act = () => analyzer.CalculateBandEnergies(spectrum, bandCount);
+
+        // Assert
+        act.Should().Throw<ArgumentOutOfRangeException>()
+            .And.ParamName.Should().Be("bandCount");
+    }
+
+    [Fact]
+    public void ExtractFrequencyBands_100HzSine_EnergyMostlyInBass()
+    {
+        // Arrange
+        var analyzer = new SpectrumAnalyzer();
+        SpectrumData spectrum = analyzer.AnalyzeSpectrum(CreateSineFrame(100f), DefaultFftSize);
+
+        // Act
+        FrequencyBands bands = analyzer.ExtractFrequencyBands(spectrum);
+
+        // Assert
+        bands.BassEnergy.Should().BeGreaterThan(0.5f);
+        bands.BassEnergy.Should().BeGreaterThan(bands.MidEnergy);
+        bands.BassEnergy.Should().BeGreaterThan(bands.TrebleEnergy);
+    }
+
+    [Fact]
+    public void ExtractFrequencyBands_1KHzSine_EnergyMostlyInMid()
+    {
+        // Arrange
+        var analyzer = new SpectrumAnalyzer();
+        SpectrumData spectrum = analyzer.AnalyzeSpectrum(CreateSineFrame(1000f), DefaultFftSize);
+
+        // Act
+        FrequencyBands bands = analyzer.ExtractFrequencyBands(spectrum);
+
+        // Assert
+        bands.MidEnergy.Should().BeGreaterThan(0.5f);
+        bands.MidEnergy.Should().BeGreaterThan(bands.BassEnergy);
+        bands.MidEnergy.Should().BeGreaterThan(bands.TrebleEnergy);
+    }
+
+    [Fact]
+    public void ExtractFrequencyBands_8KHzSine_EnergyMostlyInTreble()
+    {
+        // Arrange
+        var analyzer = new SpectrumAnalyzer();
+        SpectrumData spectrum = analyzer.AnalyzeSpectrum(CreateSineFrame(8000f), DefaultFftSize);
+
+        // Act
+        FrequencyBands bands = analyzer.ExtractFrequencyBands(spectrum);
+
+        // Assert
+        bands.TrebleEnergy.Should().BeGreaterThan(0.5f);
+        bands.TrebleEnergy.Should().BeGreaterThan(bands.BassEnergy);
+        bands.TrebleEnergy.Should().BeGreaterThan(bands.MidEnergy);
+    }
+
+    [Fact]
+    public void ExtractFrequencyBands_SineSpectrum_BandsSumToOne()
+    {
+        // Arrange
+        var analyzer = new SpectrumAnalyzer();
+        SpectrumData spectrum = analyzer.AnalyzeSpectrum(CreateSineFrame(1000f), DefaultFftSize);
+
+        // Act
+        FrequencyBands bands = analyzer.ExtractFrequencyBands(spectrum);
+
+        // Assert
+        float sum = bands.BassEnergy + bands.MidEnergy + bands.TrebleEnergy;
+        sum.Should().BeApproximately(1f, 1e-4f);
+    }
+
+    [Fact]
+    public void ExtractFrequencyBands_Silence_AllBandsZero()
+    {
+        // Arrange
+        var analyzer = new SpectrumAnalyzer();
+        SpectrumData spectrum = analyzer.AnalyzeSpectrum(CreateSilenceFrame(), DefaultFftSize);
+
+        // Act
+        FrequencyBands bands = analyzer.ExtractFrequencyBands(spectrum);
+
+        // Assert
+        bands.BassEnergy.Should().Be(0f);
+        bands.MidEnergy.Should().Be(0f);
+        bands.TrebleEnergy.Should().Be(0f);
+    }
+
+    [Fact]
+    public void CalculateSpectralCentroid_Silence_ReturnsZero()
+    {
+        // Arrange
+        var analyzer = new SpectrumAnalyzer();
+        SpectrumData spectrum = analyzer.AnalyzeSpectrum(CreateSilenceFrame(), DefaultFftSize);
+
+        // Act
+        float centroid = analyzer.CalculateSpectralCentroid(spectrum);
+
+        // Assert
+        centroid.Should().Be(0f);
+    }
+
+    [Fact]
+    public void CalculateSpectralCentroid_SingleSine_ApproximatesSineFrequency()
+    {
+        // Arrange: frequency resolution is ~21.5 Hz, so allow about one bin of error
+        var analyzer = new SpectrumAnalyzer();
+        SpectrumData spectrum = analyzer.AnalyzeSpectrum(CreateSineFrame(1000f), DefaultFftSize);
+
+        // Act
+        float centroid = analyzer.CalculateSpectralCentroid(spectrum);
+
+        // Assert
+        centroid.Should().BeApproximately(1000f, 25f);
     }
 
     [Fact]
