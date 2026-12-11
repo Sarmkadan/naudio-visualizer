@@ -5,6 +5,7 @@
 
 using System;
 using FluentAssertions;
+using NAudioVisualizer.Domain.Models;
 using NAudioVisualizer.Services;
 using Xunit;
 
@@ -174,5 +175,181 @@ public class WaveformServiceTests
 
         // Assert
         count.Should().Be(3); // -0.1 -> 0.1, 0.1 -> -0.1, -0.1 -> 0.1
+    }
+
+    /// <summary>
+    /// Verifies that repeated ZoomIn calls keep the requested centre sample in the middle of the
+    /// window and never shrink the window below the two-sample minimum.
+    /// </summary>
+    [Fact]
+    public void ZoomIn_Repeatedly_NeverShorterThanTwoSamplesAndStaysCentred()
+    {
+        // Arrange
+        var waveform = CreateWaveform(1000);
+        const float centreValue = 500f; // Sample values equal their original index
+
+        // Act & Assert
+        while (waveform.GetData().Length > 2)
+        {
+            float[] before = waveform.GetData();
+            long localCentre = (long)(centreValue - before[0]);
+
+            _service.ZoomIn(waveform, localCentre);
+
+            float[] after = waveform.GetData();
+            after.Length.Should().BeGreaterThanOrEqualTo(2);
+            after.Length.Should().BeLessThan(before.Length);
+            after[after.Length / 2].Should().Be(centreValue);
+        }
+
+        waveform.GetData().Length.Should().Be(2);
+    }
+
+    /// <summary>
+    /// Verifies that ZoomOut on a full-length waveform leaves all samples in place.
+    /// </summary>
+    [Fact]
+    public void ZoomOut_AtFullLength_KeepsWholeWaveform()
+    {
+        // Arrange
+        var waveform = CreateWaveform(100);
+
+        // Act
+        _service.ZoomOut(waveform);
+        _service.ZoomOut(waveform);
+        _service.ZoomOut(waveform);
+
+        // Assert
+        var data = waveform.GetData();
+        data.Should().HaveCount(100);
+        data[0].Should().Be(0f);
+        data[99].Should().Be(99f);
+    }
+
+    /// <summary>
+    /// Verifies that ZoomOut past the current data clamps the window to [0, total] of the current data.
+    /// </summary>
+    [Fact]
+    public void ZoomOut_PastCurrentDataLength_ClampsToZeroAndTotal()
+    {
+        // Arrange
+        var waveform = CreateWaveform(100);
+        _service.ZoomIn(waveform, 50); // Window becomes [25, 75)
+
+        // Act
+        _service.ZoomOut(waveform, 0);
+
+        // Assert
+        var data = waveform.GetData();
+        data.Should().HaveCount(50);
+        data[0].Should().Be(25f);
+        data[49].Should().Be(74f);
+    }
+
+    /// <summary>
+    /// Verifies that ApplyZoomWindow clamps a start index beyond the sample count to the last sample.
+    /// </summary>
+    [Fact]
+    public void ApplyZoomWindow_StartBeyondSampleCount_ClampsToLastSample()
+    {
+        // Arrange
+        var waveform = CreateWaveform(10);
+
+        // Act
+        _service.ApplyZoomWindow(waveform, 25, 5);
+
+        // Assert
+        waveform.GetData().Should().Equal(9f);
+    }
+
+    /// <summary>
+    /// Verifies that ApplyZoomWindow rejects a non-positive window length.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void ApplyZoomWindow_NonPositiveLength_ThrowsArgumentOutOfRangeException(long lengthSamples)
+    {
+        // Arrange
+        var waveform = CreateWaveform(10);
+
+        // Act
+        Action act = () => _service.ApplyZoomWindow(waveform, 0, lengthSamples);
+
+        // Assert
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    /// <summary>
+    /// Verifies that GetZoomWindow reports no active zoom before any zoom has been applied.
+    /// </summary>
+    [Fact]
+    public void GetZoomWindow_BeforeAnyZoom_ReturnsFalseWithFullWindow()
+    {
+        // Arrange
+        var frame = new AudioFrame(CreateSamples(10), 1, 44100, 0);
+        var waveform = _service.GenerateWaveform(frame, 1);
+
+        // Act
+        bool isZoomed = _service.GetZoomWindow(waveform, out long startSample, out long lengthSamples);
+
+        // Assert
+        isZoomed.Should().BeFalse();
+        startSample.Should().Be(0);
+        lengthSamples.Should().Be(10);
+    }
+
+    /// <summary>
+    /// Verifies that DownsampleMinMax yields one bucket per sample when the target exceeds the sample count.
+    /// </summary>
+    [Fact]
+    public void DownsampleMinMax_TargetBucketsExceedSampleCount_OneBucketPerSample()
+    {
+        // Arrange
+        var samples = new float[] { 0.5f, -0.2f, 0.1f };
+
+        // Act
+        var result = _service.DownsampleMinMax(samples, 10);
+
+        // Assert
+        result.Should().HaveCount(3);
+        result[0].Should().Be((0.5f, 0.5f));
+        result[1].Should().Be((-0.2f, -0.2f));
+        result[2].Should().Be((0.1f, 0.1f));
+    }
+
+    /// <summary>
+    /// Verifies that DownsampleMinMax assigns the tail samples of an uneven split to the last bucket.
+    /// </summary>
+    [Fact]
+    public void DownsampleMinMax_OddRemainder_LastBucketIncludesTailSamples()
+    {
+        // Arrange
+        var samples = CreateSamples(10); // 0..9
+
+        // Act
+        var result = _service.DownsampleMinMax(samples, 3);
+
+        // Assert
+        result.Should().HaveCount(3);
+        result[0].Should().Be((0f, 2f));
+        result[1].Should().Be((3f, 5f));
+        result[2].Should().Be((6f, 9f)); // Includes the remainder samples 6..9
+    }
+
+    private static float[] CreateSamples(int length)
+    {
+        var samples = new float[length];
+        for (int i = 0; i < length; i++)
+        {
+            samples[i] = i;
+        }
+
+        return samples;
+    }
+
+    private static WaveformData CreateWaveform(int length)
+    {
+        return new WaveformData(CreateSamples(length), 1, 44100);
     }
 }
